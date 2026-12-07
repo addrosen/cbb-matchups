@@ -546,7 +546,7 @@ function renderMeta() {
 /* ================= Board ================= */
 function teamOpts() {
   return S.b.games.filter(gameConfOK).flatMap((g) => [[g.away, `@ ${g.home}`, g], [g.home, `vs ${g.away}`, g]])
-    .sort((a, b) => a[0].localeCompare(b[0])).map(([t, vs, g]) => `<option value="${esc(t)}">${esc(t)} ${esc(vs)} · ${esc(tipLocal(g))}</option>`).join("");
+    .filter(([t]) => S.b.teams[t] && confOK(S.b.teams[t].conf)).sort((a, b) => a[0].localeCompare(b[0])).map(([t, vs, g]) => `<option value="${esc(t)}">${esc(t)} ${esc(vs)} · ${esc(tipLocal(g))}</option>`).join("");
 }
 function boardView() {
   $("#viewctl").innerHTML = `
@@ -567,7 +567,7 @@ function boardView() {
 const onBoard = (r) => (r.s_min ?? 0) >= BOARD_MIN;
 function renderList() {
   const all = rowsNow();
-  let rows = all.filter((r) => onBoard(r) && (r.p_play >= 0.03 || r.call === "in") && (confOK(r.conf) || confOK(r.oconf)));
+  let rows = all.filter((r) => onBoard(r) && (r.p_play >= 0.03 || r.call === "in") && confOK(r.conf));
   if (S.game !== "all") rows = rows.filter((r) => r.team === S.game);
   const q = S.q.trim().toLowerCase();
   if (q) rows = rows.filter((r) => (r.name + " " + r.team + " " + r.opp).toLowerCase().includes(q));
@@ -635,11 +635,13 @@ function bindMinCtl() {
     const rb = box.querySelector("[data-reset]"); if (rb) rb.onclick = () => { delete S.minOv[pid]; keepMinOv(); renderList(); };
   });
 }
-function defRank(team, key) {
-  const d = S.cache["defense.json"]; if (!d) return null;
-  const list = d.teams.filter((t) => get(t, key) != null).sort((a, b) => get(b, key) - get(a, key));
-  const i = list.findIndex((t) => t.team === team); return i < 0 ? null : [i + 1, list.length];
+// rank among the seven conferences' defenses (1 = allows the most); an outside team gets the spot it would hold
+function p7Rank(teams, team, key) {
+  const p7 = teams.filter((t) => t.p7 && get(t, key) != null), me = teams.find((t) => t.team === team);
+  if (!me || get(me, key) == null) return null;
+  const v = get(me, key); return [1 + p7.filter((t) => t.team !== team && get(t, key) > v).length, p7.length + (me.p7 ? 0 : 1)];
 }
+function defRank(team, key) { const d = S.cache["defense.json"]; return d ? p7Rank(d.teams, team, key) : null; }
 function detail(r) { return minCtl(r) + `<div class="dbody">${detailBody(r)}</div>`; }
 function detailBody(r) {
   const t = S.b.teams[r.team] || { players: [] };
@@ -656,7 +658,7 @@ function detailBody(r) {
       <tr><td>3P% allowed</td><td class="num">corner ${fx(r.fpc)}, ATB ${fx(r.fpb)}</td><td></td></tr>
       <tr><td>Pace</td><td class="num">${fx(r.fpace)}</td><td></td></tr>
       <tr><td>Assisted share</td><td class="num">${pct(r.ash0)} → ${pct(r.ash)}</td><td class="num">${fx(r.fash)}</td></tr></table>
-      ${cr ? `<p style="margin-top:6px">${esc(r.opp)} ranks ${cr[0]} of ${cr[1]} D1 defenses in corner threes allowed (1 = most) and ${br ? br[0] : "–"} above the break, measured against the offenses each defense faced.</p>` : ""}
+      ${cr ? `<p style="margin-top:6px">${esc(r.opp)} ranks ${cr[0]} of ${cr[1]} in corner threes allowed (1 = most) and ${br ? br[0] : "–"} above the break, among the seven conferences' defenses${(S.b.teams[r.opp] ? "" : " (where it would slot in)")}, measured against the offenses each defense faced.</p>` : ""}
       ${others.length ? `<p><b>${esc(r.team)}:</b> ${others.map((p) => `${esc(p.name)} (${p.call ? "called " + p.call : esc(p.status || "?")}${p.call ? "" : ", plays " + pct(p.p)})`).join(", ")}</p>` : ""}
       ${swings.length ? `<p>If… ${swings.map((s) => `${esc(s.name)} ${s.st === "out" ? "sits" : "plays"}: ${s.v > 0 ? "+" : ""}${f1(s.v)} min`).join(" · ")}</p>` : ""}
     </div>
@@ -713,9 +715,10 @@ async function funnelsView() {
   $("#viewctl").innerHTML = `<select id="fun" aria-label="Funnel">${FUNNELS.map((f) => `<option value="${f.id}">${esc(f.label)}</option>`).join("")}<option value="top">Top fits (all funnels)</option></select>`;
   $("#fun").value = S.fun; $("#fun").onchange = (e) => { S.fun = e.target.value; funnelsView(); };
   const rows = rowsNow().filter((r) => onBoard(r) && r.p_play >= 0.5);
-  const tonight = new Map(); S.b.games.filter(gameConfOK).forEach((g) => { tonight.set(g.home, g.away); tonight.set(g.away, g.home); });
-  const N = d.teams.length, cut = Math.ceil(N * 0.2);
-  const rankIn = {}; for (const f of FUNNELS) { const l = d.teams.filter((t) => get(t, f.key) != null).sort((a, b) => get(b, f.key) - get(a, f.key)); rankIn[f.id] = new Map(l.map((t, i) => [t.team, i + 1])); }
+  // tonight's defenses facing a board-conference team (of the picked conference)
+  const tonight = new Map(); S.b.games.forEach((g) => { for (const [d_, o_] of [[g.home, g.away], [g.away, g.home]]) if (S.b.teams[o_] && confOK(S.b.teams[o_].conf)) tonight.set(d_, o_); });
+  const N = d.teams.filter((t) => t.p7).length, cut = Math.ceil(N * 0.2);
+  const rankIn = {}; for (const f of FUNNELS) { rankIn[f.id] = new Map(d.teams.map((t) => [t.team, (p7Rank(d.teams, t.team, f.key) || [null])[0]])); }
   if (S.fun === "top") {
     const fits = {};
     for (const r of rows) {
@@ -723,8 +726,8 @@ async function funnelsView() {
       for (const f of FUNNELS) { const rk = rankIn[f.id].get(r.opp); if (rk && rk <= cut && f.qual(r)) (fits[r.pid] = fits[r.pid] || { r, hits: [] }).hits.push(`${f.label} (${rk})`); }
     }
     const list = Object.values(fits).sort((a, b) => b.hits.length - a.hits.length || b.r.E - a.r.E);
-    $("#view").innerHTML = `<div class="card"><h2>Top fits</h2><p class="sub">Tonight's shooters whose opponent ranks in the top 20% of D1 (${cut} of ${N}) for allowing something he does a lot of. Count = how many funnels he fits.</p>
-      <div class="scroll"><table class="nowrap"><tr><th>Player</th><th>Team</th><th>vs</th><th>Fits</th><th>exp ${MODE().short}</th><th style="text-align:left">Funnels (opp D1 rank)</th></tr>
+    $("#view").innerHTML = `<div class="card"><h2>Top fits</h2><p class="sub">Tonight's shooters whose opponent ranks in the top 20% of the seven conferences' defenses (top ${cut} of ${N}; an outside opponent counts if it would slot in there) for allowing something he does a lot of. Count = how many funnels he fits.</p>
+      <div class="scroll"><table class="nowrap"><tr><th>Player</th><th>Team</th><th>vs</th><th>Fits</th><th>exp ${MODE().short}</th><th style="text-align:left">Funnels (opp rank)</th></tr>
       ${list.slice(0, 60).map((x) => `<tr data-team="${esc(x.r.team)}"><td>${esc(x.r.name)}</td><td>${esc(x.r.team)}</td><td>${esc(x.r.opp)}</td><td class="num">${x.hits.length}</td><td class="num">${f2(x.r.E)}</td><td style="text-align:left;white-space:normal;font-size:12px">${esc(x.hits.join(" · "))}</td></tr>`).join("") || `<tr><td colspan="6" class="mut">No fits tonight.</td></tr>`}</table></div></div>`;
     return;
   }
@@ -733,7 +736,7 @@ async function funnelsView() {
   $("#view").innerHTML = `${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}` + defs.map((t) => {
     const opp = tonight.get(t.team), rk = rankIn[f.id].get(t.team);
     const sh = rows.filter((r) => r.team === opp && f.qual(r)).sort((a, b) => b.E - a.E).slice(0, 5);
-    return `<div class="card" data-team="${esc(t.team)}"><div class="fun-def"><b>${tdot(t.team)}${esc(t.team)} defense</b><span class="num">${f.fmt(get(t, f.key))} · D1 rank ${rk ?? "–"} of ${N}${rk && rk <= cut ? ' <span class="pill hot">funnel</span>' : ""}</span></div>
+    return `<div class="card" data-team="${esc(t.team)}"><div class="fun-def"><b>${tdot(t.team)}${esc(t.team)} defense</b><span class="num">${f.fmt(get(t, f.key))} · rank ${rk ?? "–"} of ${N}${t.p7 ? "" : " (would be)"}${rk && rk <= cut ? ' <span class="pill hot">funnel</span>' : ""}</span></div>
       <p class="sub" style="margin:4px 0 6px">vs ${esc(opp)} tonight</p>
       ${sh.length ? `<table>${sh.map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${f.vol(r)}</td><td class="num">${f2(r.E)} exp ${MODE().short}</td></tr>`).join("")}</table>` : `<p class="mut">No ${esc(opp)} shooter with enough volume here.</p>`}</div>`;
   }).join("") || `<div class="list"><div class="empty">No games.</div></div>`;
@@ -744,20 +747,19 @@ async function defenseView() {
   const d = await load("defense.json");
   if (!d) { $("#view").innerHTML = `<div class="list"><div class="empty">No defense data.</div></div>`; return; }
   $("#viewctl").innerHTML = `<div class="seg" id="dwin"><button data-w="s" aria-pressed="${S.dwin === "s"}">Season</button><button data-w="l10" aria-pressed="${S.dwin === "l10"}">Last 10</button></div>
-    <div class="seg" id="dscope"><button data-s="tonight" aria-pressed="${S.dscope === "tonight"}">Tonight</button><button data-s="all" aria-pressed="${S.dscope === "all"}">All D1</button></div>`;
+    <div class="seg" id="dscope"><button data-s="tonight" aria-pressed="${S.dscope === "tonight"}">Tonight</button><button data-s="all" aria-pressed="${S.dscope === "all"}">All 7 conferences</button></div>`;
   $("#dwin").querySelectorAll("button").forEach((b) => b.onclick = () => { S.dwin = b.dataset.w; defenseView(); });
   $("#dscope").querySelectorAll("button").forEach((b) => b.onclick = () => { S.dscope = b.dataset.s; defenseView(); });
   const tonight = new Map(); S.b.games.forEach((g) => { tonight.set(g.home, g.away); tonight.set(g.away, g.home); });
-  let list = d.teams.filter((t) => confOK(t.conf) && (S.dscope === "all" || tonight.has(t.team)));
-  if (S.dscope === "tonight" && S.conf !== "all") list = d.teams.filter((t) => tonight.has(t.team) && (confOK(t.conf) || confOK((d.teams.find((x) => x.team === tonight.get(t.team)) || {}).conf)));
+  const list = d.teams.filter((t) => t.p7 && confOK(t.conf) && (S.dscope === "all" || tonight.has(t.team)));
   const w = S.dwin, lg = d.lg;
   sortBy(list, S.dsort);
   const st = S.dsort;
-  const scopeNote = S.conf === "all" ? "all D1" : `the ${S.conf}`;
-  $("#view").innerHTML = `<p class="note">Per game ${w === "s" ? "this season" : "over each defense's last 10 games"}. Factors (×) compare what a defense allowed with what those same offenses usually do (1.00 = average; above 1 = gives up more). D1 average: ${f1(lg.c3a)} corner and ${f1(lg.b3a)} above-break 3PA, ${pct(lg.c3p, 1)} / ${pct(lg.b3p, 1)}, ${f1(lg.tpm)} 3PM (${f1(lg.a3m)} assisted). Ranks are within ${esc(scopeNote)}. Tap a team for its last 10 games and tonight's opposing shooters.</p>
+  const scopeNote = "the seven conferences' defenses";
+  $("#view").innerHTML = `<p class="note">Per game ${w === "s" ? "this season" : "over each defense's last 10 games"}. Factors (×) compare what a defense allowed with what those same offenses usually do (1.00 = average; above 1 = gives up more). Every D1 game counts toward these numbers. D1 average: ${f1(lg.c3a)} corner and ${f1(lg.b3a)} above-break 3PA, ${pct(lg.c3p, 1)} / ${pct(lg.b3p, 1)}, ${f1(lg.tpm)} 3PM (${f1(lg.a3m)} assisted). Ranks are within ${esc(scopeNote)}. Tap a team for its last 10 games and tonight's opposing shooters.</p>
   <div class="card scroll" style="padding:8px"><table class="sortable nowrap" id="dtable"><tr>${th(st, "team", "Defense", true)}${th(st, "f.c", "Corner ×")}${th(st, `${w}.c3a`, "C 3PA")}${th(st, `${w}.c3p`, "C 3P%")}${th(st, "f.b", "ATB ×")}${th(st, `${w}.b3a`, "ATB 3PA")}${th(st, `${w}.b3p`, "ATB 3P%")}${th(st, `${w}.tpm`, "3PM")}${th(st, `${w}.a3m`, "Ast 3PM")}${th(st, `${w}.u3m`, "Unast")}${th(st, "f.pace", "Pace ×")}${th(st, "rank", "Soft rk")}</tr>
   ${list.map((t, i) => { const x = t[w] || {}; return `<tr data-team="${esc(t.team)}" data-def="${esc(t.team)}" class="${S.dopen === t.team ? "hl" : ""}" style="cursor:pointer"><td>${esc(t.team)} <small class="mut">${esc(t.conf)}${tonight.has(t.team) ? " · vs " + esc(tonight.get(t.team)) : ""}</small></td><td class="num">${pill(t.f.c)}</td><td class="num">${f1(x.c3a)}</td><td class="num">${pct(x.c3p, 1)}</td><td class="num">${pill(t.f.b)}</td><td class="num">${f1(x.b3a)}</td><td class="num">${pct(x.b3p, 1)}</td><td class="num">${f1(x.tpm)}</td><td class="num">${f1(x.a3m)}</td><td class="num">${f1(x.u3m)}</td><td class="num">${fx(t.f.pace)}</td><td class="num">${t.rank ?? "–"}</td></tr>${S.dopen === t.team ? `<tr><td colspan="12" style="background:var(--inset);text-align:left;white-space:normal">${defPanel(t, tonight.get(t.team))}</td></tr>` : ""}`; }).join("")}</table></div>
-  <p class="meta">Soft rk = rank among all D1 defenses on the Bottom 25 composite (threes allowed vs. expected over the last 10 games; 1 = softest).</p>`;
+  <p class="meta">Soft rk = rank among the seven conferences' defenses on the Bottom 25 score (threes allowed vs. expected over the last 10 games; 1 = softest).</p>`;
   bindSort($("#dtable"), "dsort", defenseView);
   $("#dtable").querySelectorAll("tr[data-def]").forEach((tr) => tr.onclick = () => { S.dopen = S.dopen === tr.dataset.def ? null : tr.dataset.def; defenseView(); });
 }
@@ -780,7 +782,7 @@ async function teamsView() {
   const teams = Object.entries(d.teams).filter(([t, x]) => confOK(x.conf)).sort((a, b) => (tonight.has(b[0]) - tonight.has(a[0])) || a[0].localeCompare(b[0]));
   if (!S.team || !d.teams[S.team]) S.team = (teams.find(([t]) => tonight.has(t)) || teams[0] || [null])[0];
   const x = d.teams[S.team];
-  let html = `<div class="card"><h2>The bottom ${d.n} right now</h2><p class="sub">Softest three-point defenses in D1 over their last 10 games: 3PA, 3PM and assisted 3PM allowed vs. what those offenses usually get, combined into one score. A game counts below if the opponent was bottom ${d.n} <i>when it was played</i>.</p>
+  let html = `<div class="card"><h2>The bottom ${d.n} right now</h2><p class="sub">The softest three-point defenses in the seven conferences over their last 10 games: 3PA, 3PM and assisted 3PM allowed vs. what those offenses usually get (every D1 game counts), combined into one score. A game counts below if the opponent was bottom ${d.n} <i>when it was played</i>.</p>
     <div class="pchips">${d.bottom.map(([t, r, c]) => `<span class="schip" data-team="${esc(t)}">${r}. ${esc(t)} <small class="mut">${esc(c)}</small></span>`).join("")}</div></div>
     <div class="card"><h2>Pick a team</h2><p class="sub">Tonight's teams first (green). Teams playing a current bottom-${d.n} defense tonight are marked ★.</p>
     <div class="tgrid">${teams.map(([t]) => `<button class="tchip ${t === S.team ? "on" : ""} ${tonight.has(t) ? "tn" : ""}" data-t="${esc(t)}">${esc(t)}${tonight.has(t) && b25.has(tonight.get(t)) ? " ★" : ""}</button>`).join("")}</div></div>`;
@@ -819,10 +821,10 @@ async function pullupsView() {
   const st = S.pusort;
   const tonight = new Map(); S.b.games.forEach((g) => { tonight.set(g.home, g.away); tonight.set(g.away, g.home); });
   const defBy = new Map(d.teams.map((t) => [t.team, t]));
-  const rk = new Map([...d.teams].sort((a, b) => (b.s.r_u3m ?? 0) - (a.s.r_u3m ?? 0)).map((t, i) => [t.team, i + 1]));
+  const rk = new Map(d.teams.map((t) => [t.team, (p7Rank(d.teams, t.team, "s.r_u3m") || [null])[0]]));
   let html = intro;
   if (S.puview === "def") {
-    const list = sortBy(d.teams.filter((t) => confOK(t.conf)), st);
+    const list = sortBy(d.teams.filter((t) => t.p7 && confOK(t.conf)), st);
     html += `<div class="card scroll" style="padding:8px"><table class="sortable nowrap" id="putable"><tr>${th(st, "team", "Defense", true)}${th(st, "s.u3m", "Unast 3PM/g")}${th(st, "s.r_u3m", "vs expected")}${th(st, "l10.u3m", "Last 10")}${th(st, "s.ash", "Ast share")}${th(st, "s.tpm", "3PM/g")}</tr>
       ${list.map((t) => `<tr data-team="${esc(t.team)}"><td>${esc(t.team)} <small class="mut">${esc(t.conf)}${tonight.has(t.team) ? " · vs " + esc(tonight.get(t.team)) : ""}</small></td><td class="num">${f2(t.s.u3m)}</td><td class="num">${pill(t.s.r_u3m, 1.15, 0.85)}</td><td class="num">${f2(t.l10.u3m)}</td><td class="num">${pct(t.s.ash)}</td><td class="num">${f1(t.s.tpm)}</td></tr>`).join("")}</table></div>`;
   } else if (S.puview === "sh") {
@@ -830,11 +832,11 @@ async function pullupsView() {
     html += `<div class="card scroll" style="padding:8px"><table class="sortable nowrap" id="putable"><tr>${th(st, "name", "Player", true)}${th(st, "team", "Team", true)}${th(st, "gp", "G")}${th(st, "u3m", "Unast 3PM/g")}${th(st, "ush", "Share")}${th(st, "l5u", "Last 5")}${th(st, "tpm", "3PM/g")}${th(st, "tpa", "3PA/g")}</tr>
       ${list.slice(0, 300).map((p) => `<tr data-team="${esc(p.team)}"><td>${esc(p.name)}</td><td>${esc(p.team)}</td><td class="num">${p.gp}</td><td class="num"><b>${f2(p.u3m)}</b></td><td class="num">${pct(p.ush)}</td><td class="num">${f2(p.l5u)}</td><td class="num">${f2(p.tpm)}</td><td class="num">${f2(p.tpa)}</td></tr>`).join("")}</table></div>`;
   } else {
-    const rows = rowsNow().filter((r) => onBoard(r) && r.p_play >= 0.5 && (confOK(r.conf) || confOK(r.oconf))).map((r) => ({ ...r, u3: r.exp_3 - r.exp_a, ush: r.exp_3 > 0 ? 1 - r.exp_a / r.exp_3 : 0, orank: rk.get(r.opp), oru: (defBy.get(r.opp) || { s: {} }).s.r_u3m }));
+    const rows = rowsNow().filter((r) => onBoard(r) && r.p_play >= 0.5 && confOK(r.conf)).map((r) => ({ ...r, u3: r.exp_3 - r.exp_a, ush: r.exp_3 > 0 ? 1 - r.exp_a / r.exp_3 : 0, orank: rk.get(r.opp), oru: (defBy.get(r.opp) || { s: {} }).s.r_u3m }));
     const list = sortBy(rows, st, { u3m: (r) => r.u3 });
-    html += `<div class="card scroll" style="padding:8px"><table class="sortable nowrap" id="putable"><tr>${th(st, "name", "Player", true)}${th(st, "team", "Team", true)}${th(st, "opp", "vs", true)}${th(st, "u3m", "Exp unast 3PM")}${th(st, "ush", "Unast share")}${th(st, "oru", "Opp allows (×)")}${th(st, "orank", "Opp D1 rank")}${th(st, "exp_3", "Exp 3PM")}</tr>
+    html += `<div class="card scroll" style="padding:8px"><table class="sortable nowrap" id="putable"><tr>${th(st, "name", "Player", true)}${th(st, "team", "Team", true)}${th(st, "opp", "vs", true)}${th(st, "u3m", "Exp unast 3PM")}${th(st, "ush", "Unast share")}${th(st, "oru", "Opp allows (×)")}${th(st, "orank", "Opp rank")}${th(st, "exp_3", "Exp 3PM")}</tr>
       ${list.slice(0, 120).map((r) => `<tr data-team="${esc(r.team)}"><td>${esc(r.name)}</td><td>${esc(r.team)}</td><td>${esc(r.opp)}</td><td class="num"><b>${f2(r.u3)}</b></td><td class="num">${pct(r.ush)}</td><td class="num">${pill(r.oru, 1.15, 0.85)}</td><td class="num">${r.orank ?? "–"}</td><td class="num">${f2(r.exp_3)}</td></tr>`).join("")}</table></div>
-      <p class="meta">Exp unassisted = expected threes minus expected assisted threes tonight. Opp allows = unassisted 3PM that defense has allowed vs. what those offenses usually make unassisted (rank 1 = most).</p>`;
+      <p class="meta">Exp unassisted = expected threes minus expected assisted threes tonight. Opp allows = unassisted 3PM that defense has allowed vs. what those offenses usually make unassisted. Opp rank is among the seven conferences' defenses (1 = most; an outside team gets the spot it would hold).</p>`;
   }
   $("#view").innerHTML = html;
   bindSort($("#putable"), "pusort", pullupsView);
@@ -844,10 +846,10 @@ async function pullupsView() {
 async function similarView() {
   const d = await load("defense.json");
   if (!d) { $("#view").innerHTML = `<div class="list"><div class="empty">No data.</div></div>`; return; }
-  $("#viewctl").innerHTML = `<select id="simall" aria-label="Any team"><option value="">Any D1 defense…</option>${Object.keys(d.similar).sort().map((t) => `<option>${esc(t)}</option>`).join("")}</select>`;
+  $("#viewctl").innerHTML = `<select id="simall" aria-label="Any team"><option value="">Any defense in the 7 conferences…</option>${d.teams.filter((t) => t.p7 && d.similar[t.team]).map((t) => t.team).sort().map((t) => `<option>${esc(t)}</option>`).join("")}</select>`;
   $("#simall").value = S.simAll || ""; $("#simall").onchange = (e) => { S.simAll = e.target.value || null; similarView(); };
-  const games = S.b.games.filter(gameConfOK);
-  let html = `<p class="note">Defenses grouped by the three-point profile they allow: corner and above-break attempts, make rates at each spot, assisted share and pace (the model's factors). Pick a team in tonight's games to see the defenses most like it, and how its opponent's shooters did against them.</p>
+  const games = S.b.games.filter((g) => [g.home, g.away].some((t) => S.b.teams[t] && confOK(S.b.teams[t].conf)));
+  let html = `<p class="note">Defenses grouped by the three-point profile they allow: corner and above-break attempts, make rates at each spot, assisted share and pace (the model's factors, from every D1 game). Lookalikes come from the seven conferences. Pick a defense in tonight's games to see its lookalikes and how the board-conference shooters facing it did against them.</p>
     <div class="simgames">${games.map((g) => `<div class="simgame"><div class="sgh"><b>${esc(g.away)} @ ${esc(g.home)}</b><span>${esc(tipLocal(g))}</span></div><div class="sgb">${[g.away, g.home].map((t) => `<button data-st="${esc(t)}" aria-pressed="${S.simTeam === t && !S.simAll}" ${d.tonight[t] ? "" : "disabled"}>${esc(t)} D<small>vs ${esc(t === g.home ? g.away : g.home)} shooters</small></button>`).join("")}</div></div>`).join("")}</div>`;
   const T = S.simAll || S.simTeam;
   if (T && d.similar[T]) {
@@ -998,7 +1000,7 @@ async function blowoutsView() {
   $("#viewctl").innerHTML = "";
   const games = S.b.games.filter(gameConfOK);
   const split = (s) => s[0] ? `${f1(s[1])} <small>${f2(s[2])} / ${f2(s[3])}</small>` : `<span class="mut">–</span>`;
-  const teamTable = (t) => { const x = d.teams[t]; if (!x) return `<p class="mut">No data for ${esc(t)}.</p>`;
+  const teamTable = (t) => { const x = d.teams[t]; if (!x || !confOK(x.conf)) return "";
     return `<div class="bo-team" data-team="${esc(t)}"><h3>${tdot(t)}${esc(t)}<span class="meta">won by 20+: ${x.rec.won} · lost by 20+: ${x.rec.lost} · within 10: ${x.rec.close} of ${x.rec.g}</span></h3>
       <div class="scroll"><table class="botable nowrap"><tr><th>Player</th><th>All</th><th>Within 10</th><th>Won 20+</th><th>Lost 20+</th></tr>
       ${x.players.slice(0, 10).map((p) => `<tr><td class="pl">${esc(p.name)}</td><td class="num">${split(p.all)}</td><td class="num">${split(p.close)}</td><td class="num">${split(p.won)}</td><td class="num">${split(p.lost)}</td></tr>`).join("")}</table></div></div>`; };
@@ -1021,7 +1023,7 @@ function injuriesView() {
   const ben = rows.filter((r) => onBoard(r) && r.p_play >= 0.5 && r.min - r.nmin >= 2).sort((a, b) => (b.E - b.N) - (a.E - a.N)).slice(0, 12);
   let html = `<p class="note">College has no league-wide injury report. The model treats a player who missed his team's last 2+ games as out and one who missed the last game as 50/50. Your calls fix it: <b>What if</b> tests a player sitting or playing on this device only; <b>Confirm</b> saves the call to GitHub so it changes the posted board at the next run (until tip). Big Ten, Big 12, SEC, ACC and Big East post official availability reports for <i>conference</i> games.</p>`;
   if (ben.length) html += `<div class="card"><h2>Biggest beneficiaries right now</h2><table class="nowrap"><tr><th>Player</th><th>Team</th><th>Min</th><th>exp ${MODE().short}</th><th>vs normal</th></tr>${ben.map((r) => `<tr data-team="${esc(r.team)}"><td>${esc(r.name)}</td><td>${esc(r.team)}</td><td class="num">${f1(r.nmin)} → ${f1(r.min)}</td><td class="num">${f2(r.E)}</td><td class="num up">${sgn(r.vs)}</td></tr>`).join("")}</table></div>`;
-  html += games.map((g) => [g.away, g.home].map((team) => {
+  html += games.map((g) => [g.away, g.home].filter((team) => S.b.teams[team] && confOK(S.b.teams[team].conf)).map((team) => {
     const t = S.b.teams[team] || { players: [], normal_rot: [] };
     const flagged = new Map(t.players.map((p) => [p.pid, p]));
     const rot = (t.normal_rot || []).map((p) => ({ ...p, ...(flagged.get(p.pid) || {}) }));
@@ -1080,10 +1082,10 @@ const HOME = [
   { title: "Tonight's slate", sub: "The projections and what drives them", tabs: [
     ["board", "Board", "Tonight's players ranked by expected assisted threes (the catch-and-shoot stand-in) or all threes, with chances of 1+ to 4+. Tap a player for the breakdown, his passers and a minutes what-if."],
     ["funnels", "Funnels", "Tonight's defenses in ten three-point categories, with the opposing shooters built to take advantage, plus a Top fits list."],
-    ["defense", "Zone Defense", "Every D1 defense's corner and above-the-break threes allowed, factors vs. expected, season or last 10. Tap one for its games and tonight's opposing shooters."],
+    ["defense", "Zone Defense", "Every seven-conference defense's corner and above-the-break threes allowed, factors vs. expected, season or last 10. Tap one for its games and tonight's opposing shooters."],
     ["pullups", "Pull-Ups", "Unassisted threes: which defenses give them up, who makes them, and tonight's best spots."]] },
   { title: "Teams & defenses", sub: "Who gives up looks, and who takes them", cls: "c2", tabs: [
-    ["teams", "Bottom 25", "The 25 softest three-point defenses in D1 right now, and how each team's players have shot against bottom-25 defenses this season."],
+    ["teams", "Bottom 25", "The 25 softest three-point defenses in the seven conferences right now, and how each team's players have shot against bottom-25 defenses this season."],
     ["similar", "Similar Teams", "Defenses with the same three-point profile, and how tonight's shooters did against the lookalikes."],
     ["cards", "Team Cards", "Every player's threes, shot mix, passers and usage, filtered by which teammates sat or played."],
     ["blowouts", "Blowouts", "Minutes and threes when games get out of hand, and tonight's blowout odds.", true]] },
